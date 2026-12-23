@@ -20,38 +20,116 @@ local function call(fn,...)
     local ok,a,b,c,d,e,f,g,h,i,j,k,l=pcall(fn,...)
     if ok then return a,b,c,d,e,f,g,h,i,j,k,l end
 end
+local extra,listed={},{}
+local showHidden=true
+local function validMount(id,name,spell,hidden,owned,returned)
+    return type(name)=="string" and name:find("%S") and type(spell)=="number" and spell>0
+        and (not returned or returned==id)
+end
+local QUESTION=134400
+local failures={}
+local function applyArt(e)
+    local mode=db and db.previewFallback and db.previewFallback[e.id]
+    local known=e.id>=3120 and e.id<=3124 and (not GetBuildInfo or GetBuildInfo()=="1.60.1")
+    e.rawIcon,e.rawDisplay=e.icon,e.display
+    e.placeholder=failures[e.id] or mode==true or (mode==nil and known)
+        or not e.display or e.display<=0 or e.icon==QUESTION or e.icon==""
+    if e.placeholder then e.icon=QUESTION e.display=nil end
+end
+local function failed(id)
+    if failures[id] then return end
+    failures[id]=true
+    C_Timer.After(0,function()
+        if win and win:IsVisible() then scan() end
+    end)
+end
+local function setIcon(tex,e)
+    local ok,result=pcall(tex.SetTexture,tex,e.icon)
+    if not ok or result==false then
+        tex:SetTexture(QUESTION)
+        if not e.placeholder then failed(e.id) end
+    end
+end
+local function restriction(locked,faction,guide)
+    if locked==true and faction==0 then return "Horde","Horde only" end
+    if locked==true and faction==1 then return "Alliance","Alliance only" end
+    if locked==false then return "Both","No faction lock" end
+    if guide=="Alliance" or guide=="Horde" then return guide,guide.." (guide)" end
+    return "Unknown","Faction unknown"
+end
 local function read()
     local api=C_MountJournal or {}
     local ids=call(api.GetMountIDs) or {}
-    local seen={}
+    if type(ids)~="table" then ids={} end
+    local seen,handled={},{}
+    local suppressed,invalid,repeated=0,0,0
+    listed={}
     entries={}
     local count,missing,unknown=0,0,0
     local function add(id,g)
-        if seen[id] then return end
-        local name,spell,icon,_,_,_,_,locked,faction,hidden,owned=call(api.GetMountInfoByID,id)
-        if not g and (not name or name=="" or (hidden and not owned)) then return end
+        if type(id)~="number" or id<=0 then invalid=invalid+1 return end
+        if handled[id] then return end
+        handled[id]=true
+        local name,spell,icon,_,usable,sourceType,_,locked,faction,hidden,owned,returned=call(api.GetMountInfoByID,id)
+        if type(name)~="string" then name=nil end
+        if not g and not validMount(id,name,spell,hidden,owned,returned) then invalid=invalid+1 return end
+        local restricted=not g and hidden and owned~=true
+        if restricted then
+            suppressed=suppressed+1
+            if not showHidden then return end
+        end
+        if type(icon)~="string" and (type(icon)~="number" or icon<=0) then icon=nil end
         if g and spell and spell~=g[2] then name,owned,icon=nil,nil,nil end
-        local display,_,src=call(api.GetMountInfoExtraByID,id)
-        if not name or name=="" then owned,src,display=nil,nil,nil end
+        local display,description,src=call(api.GetMountInfoExtraByID,id)
+        if type(src)~="string" then src=nil end
+        if type(display)~="number" then display=nil end
+        if not name or name=="" then
+            owned,src,display,description,locked,faction,hidden,usable,sourceType=nil,nil,nil,nil,nil,nil,nil,nil,nil
+        end
+        if type(description)~="string" then description="" end
+        if type(sourceType)~="number" then sourceType=nil end
         local state=owned==true and 3 or owned==false and 2 or 4
         if state==3 then count=count+1 elseif state==2 then missing=missing+1 else unknown=unknown+1 end
         if g and spell and spell~=g[2] then spell=g[2] end
-        local team=g and g[5] or (locked and (faction==1 and "Alliance" or faction==0 and "Horde")) or "Both"
+        local team,factionText=restriction(locked,faction,g and g[5])
         local e={id=id,name=(name and name~="" and name) or g[3],spell=spell or (g and g[2]),
             cat=g and g[4] or "Journal",team=team,level=g and g[6] or 0,note=g and g[7] or "",
-            src=src or "",display=display,icon=icon or 134400,state=state}
-        e.search=string.lower(table.concat({e.name,g and g[3] or "",e.cat,team,e.note,e.src,tostring(id),tostring(e.spell or "")}," "))
+            src=src or "",display=display,icon=icon or QUESTION,state=state,
+            factionText=factionText,description=description,hidden=hidden==true,
+            usable=usable,sourceType=sourceType}
+        applyArt(e)
+        if restricted then
+            e.cat="Unconfirmed"
+            e.note="Availability is unconfirmed."
+        end
+        e.search=string.lower(table.concat({e.name,g and g[3] or "",e.cat,team,e.factionText,e.description,e.hidden and "hidden" or "",e.note,e.src,tostring(id),tostring(e.spell or "")}," "))
+        if not g and not e.src:find("%S") then e.search=e.search.." nosource" end
         entries[#entries+1]=e
         seen[id]=true
     end
     for _,g in ipairs(NS.guide) do add(g[1],g) end
-    for _,id in ipairs(ids) do add(id) end
+    local journal,overlap={},0
+    for _,id in ipairs(ids) do
+        if journal[id] then repeated=repeated+1
+        else
+            journal[id]=true
+            if seen[id] then overlap=overlap+1 end
+            add(id)
+        end
+    end
+    for id in pairs(handled) do listed[id]=true end
+    for id in pairs(extra) do add(id) end
+    local names={}
+    for _,e in ipairs(entries) do names[e.name]=(names[e.name] or 0)+1 end
+    for _,e in ipairs(entries) do e.duplicate=names[e.name]>1 end
     table.sort(entries,function(a,b)
         if a.state~=b.state then return (a.state==3 and 1 or a.state)<(b.state==3 and 1 or b.state) end
+        if a.name==b.name then return a.id<b.id end
         return a.name<b.name
     end)
     summary:SetText(("%s  %d / %d  (%d%%)"):format(states[3],count,#entries,math.floor(100*count/math.max(1,#entries)+.5)))
     progress:SetWidth(math.max(.01,300*count/math.max(1,#entries)))
+    NS.breakdown=("built-in %d, overlap %d, duplicates %d, invalid %d, hidden extras %d (%s)"):format(#NS.guide,overlap,repeated,invalid,suppressed,showHidden and "shown" or "excluded")
     NS.stats=("IDs %d / guide %d / collected %d / missing %d / unknown %d"):format(#ids,#entries,count,missing,unknown)
 end
 local function label(parent,x,y,w,font)
@@ -167,7 +245,15 @@ local function loadPreview(e)
     cam={id=e.id,display=e.display,fit=e.id==3130 and 1.65 or 1}
     resetView()
     local current=cam
-    call(model.SetDisplayInfo,model,e.display)
+    local ok,result=pcall(model.SetDisplayInfo,model,e.display)
+    if not ok or result==false then failed(e.id) return end
+    if type(model.GetModelFileID)=="function" then
+        C_Timer.After(5,function()
+            if current~=cam or selected~=e.id or not win:IsVisible() then return end
+            local success,file=pcall(model.GetModelFileID,model)
+            if success and (file==nil or file==0) then failed(e.id) end
+        end)
+    end
     -- Cached models can be ready synchronously, others signal OnModelLoaded.
     if C_Timer and C_Timer.After then
         C_Timer.After(.15,function()
@@ -221,13 +307,32 @@ local function bindControls(m)
         if cam.ready then applyCamera() else calibrate() end
     end)
 end
+local function journalDetails(e)
+    local lines={}
+    if e.hidden then lines[#lines+1]="Hidden by WoW for this character." end
+    if e.note~="" then lines[#lines+1]=e.note end
+    if e.src:find("%S") then lines[#lines+1]=gold.."Mount Journal|r\n"..e.src
+    elseif e.note=="" then lines[#lines+1]="No source listed in the Mount Journal." end
+    if e.state==3 then
+        local usable,why=call(C_MountJournal and C_MountJournal.GetMountUsabilityByID,e.id,true)
+        if type(usable)~="boolean" then usable=e.usable end
+        if usable==true then lines[#lines+1]="Usable now."
+        elseif usable==false then
+            lines[#lines+1]="Currently unusable."..(type(why)=="string" and (" "..why) or "")
+        end
+    elseif e.state==4 then lines[#lines+1]="Collection status unavailable." end
+    lines[#lines+1]="Mount ID "..e.id..(e.spell and ("  •  Spell ID "..tostring(e.spell)) or "")
+    if e.description:find("%S") and e.description~=e.src then lines[#lines+1]=e.description end
+    return table.concat(lines,"\n")
+end
 local function showEntry(e)
     selected=e and e.id
     mount:SetEnabled(e~=nil and e.state==3 and not combat())
     star:SetShown(e~=nil)
     local custom=e and model and e.display and e.display>0
     if not custom then restoreModels() end
-    local native=not custom and useNative(e)
+    local native=not custom and e and not e.placeholder and useNative(e)
+    NS.question:SetShown(e~=nil and not custom and not native)
     if not custom or cam.id~=e.id then right:Show() end
     preview:SetShown(not native)
     bar:SetShown(custom or false)
@@ -243,14 +348,10 @@ local function showEntry(e)
     detail:SetText("")
     info:SetText("")
     if e then
-        portrait:SetTexture(e.icon)
+        setIcon(portrait,e)
         star:SetText(db.saved[e.id] and "Remove Favorite" or "Add Favorite")
-        info:SetText(states[e.state].."  •  "..e.cat.."  •  "..e.team..(e.level>0 and "  •  Level "..e.level or ""))
-        local body=e.note
-        if e.src:find("%S") then body=body..(body~="" and "\n\n" or "")..gold.."Mount Journal|r\n"..e.src end
-        if body=="" then body="No source listed in the Mount Journal." end
-        if e.state==4 then body=body.."\n\nCollection status unavailable." end
-        detail:SetText(body)
+        info:SetText(states[e.state].."  •  "..e.cat.."  •  "..e.factionText..(e.level>0 and "  •  Level "..e.level or ""))
+        detail:SetText(journalDetails(e))
         if custom then loadPreview(e) end
     end
     content:SetHeight(math.max(94,detail:GetStringHeight()+8))
@@ -270,10 +371,10 @@ local function draw()
         b:SetShown(e~=nil)
         if e then
             b.bg:SetShown(selected==e.id)
-            b.pic:SetTexture(e.icon)
+            setIcon(b.pic,e)
             b.pic:SetDesaturated(e.state==2)
             b.lock:SetShown(e.state==2)
-            b.title:SetText((db.saved[e.id] and "|cffffdf65* |r" or "")..e.name)
+            b.title:SetText((db.saved[e.id] and "|cffffdf65* |r" or "")..e.name..(e.duplicate and (" #"..e.id) or ""))
             b.title:SetTextColor(1,.82,.22)
             b.sub:SetText((e.state==3 and "|cff78e399" or "|cffc5bfb4")..states[e.state].."|r  •  "..e.cat)
         end
@@ -437,6 +538,8 @@ local function build()
             if not self.entry then return end
             GameTooltip:SetOwner(self,"ANCHOR_RIGHT")
             GameTooltip:SetText(self.entry.name)
+            GameTooltip:AddLine(self.entry.factionText.."  •  Mount ID "..self.entry.id,1,.82,.22,true)
+            if self.entry.hidden then GameTooltip:AddLine("Hidden for this character",.9,.65,.3,true) end
             GameTooltip:AddLine(self.entry.note~="" and self.entry.note or self.entry.src,1,1,1,true)
             GameTooltip:Show()
         end)
@@ -463,6 +566,11 @@ local function build()
     strip:SetHeight(59)
     strip:SetColorTexture(.04,.012,.003,.55)
 
+    NS.question=preview:CreateTexture(nil,"ARTWORK")
+    NS.question:SetSize(96,96)
+    NS.question:SetPoint("TOP",0,-172)
+    NS.question:SetTexture(QUESTION)
+    NS.question:Hide()
     portrait=preview:CreateTexture(nil,"OVERLAY")
     portrait:SetSize(39,39)
     portrait:SetPoint("TOPLEFT",18,-18)
@@ -550,6 +658,50 @@ local function setBackground()
         end
     end
 end
+-- Bounded, session-local discovery. Never touch the native journal filters.
+local cursor,limit,busy,found=0,10000,false,0
+local scanState="idle"
+local function scanStatus()
+    return ("%s %d/%d, extra IDs %d"):format(scanState,cursor,limit,found)
+end
+local function discover(reset)
+    if reset then cursor,found,extra,scanState=0,0,{},"idle" end
+    if busy or cursor>=limit or scanState=="unsupported" then return end
+    local lookup=C_MountJournal and C_MountJournal.GetMountInfoByID
+    if type(lookup)~="function" then scanState="unsupported" return end
+
+    busy=true
+    scanState="scanning"
+    local function step()
+        if not (win and win:IsVisible()) then busy=false scanState="paused" return end
+        if combat() then scanState="paused" C_Timer.After(.5,step) return end
+        scanState="scanning"
+        local started=debugprofilestop and debugprofilestop()
+        local before=found
+        for i=1,96 do
+            cursor=cursor+1
+            local id=cursor
+            if not listed[id] then
+                local name,spell,_,_,_,_,_,_,_,hidden,owned,returned=call(lookup,id)
+                if validMount(id,name,spell,hidden,owned,returned) then
+                    extra[id]=true
+                    found=found+1
+                end
+            end
+            if cursor>=limit then break end
+            if started and i%32==0 and debugprofilestop()-started>=1 then break end
+        end
+        if cursor>=limit then
+            busy=false
+            scanState="done"
+            scan()
+        else
+            C_Timer.After(0,step)
+            if found>before then scan() end
+        end
+    end
+    C_Timer.After(0,step)
+end
 local function displayGuide(standalone)
     if not win then build() end
     fallback=standalone
@@ -580,6 +732,7 @@ local function displayGuide(standalone)
     win:Show()
     nativeControls(true)
     scan()
+    discover()
 end
 local function sync()
     if not panel or not panel:IsVisible() then return end
@@ -619,6 +772,7 @@ events:SetScript("OnEvent",function(_,event,name)
         ForeverMountGuideDB=ForeverMountGuideDB or {}
         db=ForeverMountGuideDB
         db.saved=db.saved or {}
+        showHidden=db.showHidden~=false
         if db.integrated==nil then db.integrated=true end
     end
     if event=="PLAYER_REGEN_ENABLED" and (not win or not win:IsVisible()) then restoreModels() nativeControls(false) end
@@ -632,10 +786,32 @@ end)
 SLASH_FOREVERMOUNTGUIDE1="/fmg"
 SLASH_FOREVERMOUNTGUIDE2="/mountgids"
 SlashCmdList.FOREVERMOUNTGUIDE=function(msg)
-    if msg=="debug" then
-        print("FMG 1.4.0",NS.stats or "Open Mounts first","panel",tostring(panel~=nil),"embedded",tostring(win and win:IsVisible() and not fallback),"native model",tostring(preview and win:IsVisible() and not preview:IsShown()))
+    if msg=="preview" then
+        if not win or not win:IsVisible() or not selected then print("Select a mount first.") return end
+        db.previewFallback=db.previewFallback or {}
+        for _,e in ipairs(entries) do
+            if e.id==selected then
+                failures[e.id]=nil
+                db.previewFallback[e.id]=not e.placeholder
+                break
+            end
+        end
+        scan()
+    elseif msg=="hidden" then
+        showHidden=not showHidden
+        db.showHidden=showHidden
+        if win and win:IsVisible() then scan() end
+        print("FMG hidden mounts",showHidden and "included" or "excluded")
+    elseif msg=="debug" then
+        for _,e in ipairs(entries) do
+            if e.id==selected then
+                print("FMG",e.name,e.id,e.factionText,"hidden",tostring(e.hidden),"icon",tostring(e.rawIcon),"display",tostring(e.rawDisplay),"source type",tostring(e.sourceType))
+            end
+        end
+        print("FMG",NS.breakdown or "Open Mounts first")
+        print("FMG 1.5.0-beta.4",scanStatus(),NS.stats or "Open Mounts first","panel",tostring(panel~=nil),"embedded",tostring(win and win:IsVisible() and not fallback),"native model",tostring(preview and win:IsVisible() and not preview:IsShown()))
     elseif msg=="window" then displayGuide(true)
     elseif msg=="off" then db.integrated=false if win then win:Hide() end fallback=false sync()
-    elseif msg=="refresh" and win and win:IsVisible() then scan()
+    elseif msg=="refresh" and win and win:IsVisible() then failures={} discover(true) scan()
     else toggle(true) end
 end

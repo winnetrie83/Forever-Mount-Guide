@@ -2,7 +2,7 @@
 ## Title: Forever Mount Guide
 ## Author: Winnetrie
 ## Notes: Browse collected and missing mounts in the Mounts tab. Type /fmg for the guide.
-## Version: 1.4.0
+## Version: 1.5.0-beta.4
 ## SavedVariables: ForeverMountGuideDB
 Guide.lua
 Main.lua

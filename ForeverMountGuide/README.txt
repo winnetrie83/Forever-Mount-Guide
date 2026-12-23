@@ -1,4 +1,4 @@
-Forever Mount Guide 1.4.0 | WoW Forever 1.60.1
+Forever Mount Guide 1.5.0-beta.4 | WoW Forever 1.60.1
 
 Exit the game. Replace the ForeverMountGuide folder inside
 World of Warcraft\_forever_\Interface\AddOns. Leave WTF untouched.
@@ -39,3 +39,20 @@ The 82 built-in entries are supplemented by additional journal entries.
 Not Collected does not imply currently obtainable. Prices and reputation
 requirements may change. Unknown indicates missing collection data.
 Sources: https://www.azebott.com/mounts and the in-game C_MountJournal API.
+
+1.5.0-beta.4 - Automatic discovery
+Checks mount IDs 1-10000 alongside GetMountIDs. Hidden mounts are included by default.
+Scanning runs while the guide is open, pauses during combat and resumes on reopening.
+Extra entries appear under Journal. Search nosource for entries without guide or journal directions.
+Results depend on client support and may include unavailable entries. Native filters stay unchanged.
+/fmg debug shows scan progress. /fmg refresh restarts discovery while the guide is open.
+/fmg hidden toggles extra hidden mounts and saves the choice across sessions and characters. Search hidden with filters reset. Hidden entries are unconfirmed and count towards the total only while included. /fmg debug reports overlaps, duplicates, invalid rows and hidden extras.
+
+Faction labels use the client restriction when available. No faction lock
+does not guarantee availability. A guide label is an acquisition hint only.
+Search for Horde only, Alliance only, faction unknown or hidden.
+Hover for faction and ID. Duplicate names show IDs. Scroll for journal
+descriptions, IDs and current usability for collected mounts when available.
+Missing artwork and the five Devilsaur placeholders on 1.60.1 use a question mark.
+/fmg preview toggles the selected mount's artwork preference. /fmg refresh
+retries failed loads. /fmg debug also reports selected mount data.
